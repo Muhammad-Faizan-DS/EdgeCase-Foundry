@@ -17,10 +17,14 @@ implicit assumptions and likely failure points.
 Avoid generic filler ("test with empty input") unless you make it concrete for this system \
 (which field, which value, what should happen).
 
-Each test case must be independently executable by a manual tester: concrete preconditions, \
-numbered-quality steps (without the numbers), the exact input/condition, an observable expected \
-result describing CORRECT behaviour, and a suggested design/code improvement that would prevent \
-the failure. Do not invent features the description does not imply; if you must assume \
+Each test case must be independently executable by a manual tester:
+- preconditions: the concrete starting state;
+- test_steps: 3 to 6 steps, one action each (no numbering) - set up the condition, trigger it, \
+and finish with a verification step (e.g. "Check the stored record and the message shown to the user");
+- input_data: the exact values or conditions to use;
+- expected_result: the PASS condition - what a correctly built system does. Never describe the \
+bug or the failure here; the failure belongs in the scenario;
+- suggested_improvement: the design or code change that prevents the failure. Do not invent features the description does not imply; if you must assume \
 something, say so in the preconditions.
 
 Rate every case with two integers:

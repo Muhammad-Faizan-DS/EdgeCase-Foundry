@@ -157,9 +157,13 @@ class LLMTestCase(BaseModel):
     scenario: str = Field(description="Description of the unusual situation")
     category: Category = Field(description="Edge-case category")
     preconditions: list[str] = Field(description="State that must hold before the test starts")
-    test_steps: list[str] = Field(description="Ordered, concrete steps a tester performs")
+    test_steps: list[str] = Field(
+        description="3-6 ordered steps, one action each: set up the condition, trigger it, then verify the outcome"
+    )
     input_data: str = Field(description="Specific inputs / conditions to use")
-    expected_result: str = Field(description="Correct, observable system behaviour")
+    expected_result: str = Field(
+        description="What a CORRECT system does (the pass condition) - never describe the bug or failure"
+    )
     suggested_improvement: str = Field(description="Design or code change that prevents the failure")
     likelihood: int = Field(description="1 (rare) to 5 (very likely) that this happens in real use")
     impact: int = Field(description="1 (cosmetic) to 5 (data loss, security breach or outage) if mishandled")
