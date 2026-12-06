@@ -36,18 +36,21 @@ def system_prompt() -> str:
     return SYSTEM_PROMPT.format(likelihood=fmt(LIKELIHOOD_SCALE), impact=fmt(IMPACT_SCALE))
 
 
-def user_prompt(description: str, settings: GenerationSettings) -> str:
+def user_prompt(description: str, settings: GenerationSettings, exclude: list[str] | None = None) -> str:
     cats = settings.categories or list(Category)
     lines = [
         "<system_description>",
         description.strip(),
         "</system_description>",
         "",
-        f"Generate {settings.num_cases} distinct edge-case test cases.",
+        f"Generate exactly {settings.num_cases} distinct edge-case test cases "
+        f"(the test_cases array must contain {settings.num_cases} items).",
         "Spread them across these categories (use the exact names; skip a category only if it "
         "genuinely does not apply): " + ", ".join(c.value for c in cats) + ".",
         "Prioritise cases that are most likely to expose real defects. No two cases may test the same thing.",
     ]
+    if exclude:
+        lines.append("These cases already exist - do NOT repeat or rephrase them: " + "; ".join(exclude))
     if settings.domain_hint.strip():
         lines.append(f"Additional context from the user: {settings.domain_hint.strip()}")
     return "\n".join(lines)

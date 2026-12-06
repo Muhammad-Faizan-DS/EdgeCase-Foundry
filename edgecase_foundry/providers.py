@@ -8,7 +8,7 @@ Providers
 demo     Offline rule-based generator - no key, no network (good for demos/tests).
 claude   Anthropic Claude via the official SDK with schema-enforced structured output.
 gemini   Google Gemini REST API (has a free tier).
-groq     Groq OpenAI-compatible API (has a free tier; Llama / Qwen models).
+groq     Groq OpenAI-compatible API (has a free tier; open-weight models).
 openai_compatible  Any OpenAI-compatible endpoint (OpenRouter, LM Studio, vLLM ...).
 ollama   A locally running open-source model through Ollama - data never leaves the machine.
 """
@@ -59,8 +59,8 @@ PROVIDERS: dict[str, ProviderInfo] = {
         default_base_url="https://generativelanguage.googleapis.com/v1beta",
     ),
     "groq": ProviderInfo(
-        "groq", "Groq (free tier, open models)", "llama-3.3-70b-versatile",
-        ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "qwen/qwen3-32b"],
+        "groq", "Groq (free tier, open models)", "openai/gpt-oss-120b",
+        ["openai/gpt-oss-120b"],
         key_env="GROQ_API_KEY", key_help="Free key: https://console.groq.com/keys",
         default_base_url="https://api.groq.com/openai/v1",
     ),
@@ -109,8 +109,11 @@ class ProviderConfig:
 ChatFn = Callable[[list[dict]], str]
 
 
-def _json_loop(chat: ChatFn, description: str, settings: GenerationSettings) -> tuple[LLMGeneration, list[str]]:
-    messages = [{"role": "user", "content": prompts.user_prompt(description, settings) + prompts.json_instructions()}]
+def _json_loop(
+    chat: ChatFn, description: str, settings: GenerationSettings, exclude: list[str] | None = None
+) -> tuple[LLMGeneration, list[str]]:
+    content = prompts.user_prompt(description, settings, exclude) + prompts.json_instructions()
+    messages = [{"role": "user", "content": content}]
     reply = chat(messages)
     try:
         return parse_generation(reply)
@@ -136,6 +139,10 @@ def _post(url: str, *, headers: dict, payload: dict) -> dict:
         raise ProviderError("The model took too long to respond. Try fewer test cases.") from exc
     if resp.status_code in (401, 403):
         raise ProviderError("The API key was rejected (HTTP %d). Check the key." % resp.status_code)
+    if resp.status_code == 404 and "model" in resp.text.lower():
+        raise ProviderError(
+            "The selected model is not available (it may have been retired). Pick another model in the sidebar."
+        )
     if resp.status_code == 429:
         raise ProviderError("Rate limit / free-tier quota reached (HTTP 429). Wait a minute and retry.")
     if resp.status_code >= 400:
@@ -208,7 +215,9 @@ def _ollama_chat(cfg: ProviderConfig, settings: GenerationSettings) -> ChatFn:
 # --------------------------------------------------------------------------- #
 
 
-def _claude_generate(cfg: ProviderConfig, description: str, settings: GenerationSettings) -> tuple[LLMGeneration, list[str]]:
+def _claude_generate(
+    cfg: ProviderConfig, description: str, settings: GenerationSettings, exclude: list[str] | None = None
+) -> tuple[LLMGeneration, list[str]]:
     try:
         import anthropic
     except ImportError as exc:  # pragma: no cover
@@ -220,7 +229,7 @@ def _claude_generate(cfg: ProviderConfig, description: str, settings: Generation
             model=cfg.resolved_model(),
             max_tokens=16000,
             system=prompts.system_prompt(),
-            messages=[{"role": "user", "content": prompts.user_prompt(description, settings)}],
+            messages=[{"role": "user", "content": prompts.user_prompt(description, settings, exclude)}],
             output_format=LLMGeneration,
             # If a safety classifier declines, the server retries on a fallback model.
             betas=["server-side-fallback-2026-07-01"],
@@ -246,9 +255,54 @@ def _claude_generate(cfg: ProviderConfig, description: str, settings: Generation
 
 
 # --------------------------------------------------------------------------- #
+# Live model discovery - providers retire models, so ask them what exists now.
+# --------------------------------------------------------------------------- #
+
+# Groq/OpenAI-style catalogues also list speech, moderation and agent models that cannot do this task.
+_NON_CHAT = ("whisper", "tts", "guard", "playai", "orpheus", "distil", "embed", "compound", "allam")
 
 
-def generate(description: str, settings: GenerationSettings, cfg: ProviderConfig) -> tuple[LLMGeneration, list[str]]:
+def _rank(models: list[str], preferred: list[str]) -> list[str]:
+    ordered = [m for m in preferred if m in models]
+    return ordered + sorted(m for m in models if m not in ordered)
+
+
+def list_models(cfg: ProviderConfig) -> list[str]:
+    """Return models the provider currently serves, or [] if they cannot be listed."""
+    info = PROVIDERS[cfg.provider]
+    key = cfg.resolved_key()
+    try:
+        if cfg.provider in ("groq", "openai_compatible") and key:
+            resp = requests.get(cfg.resolved_base_url() + "/models",
+                                headers={"Authorization": f"Bearer {key}"}, timeout=15)
+            resp.raise_for_status()
+            ids = [m["id"] for m in resp.json().get("data", []) if m.get("active", True)]
+            ids = [i for i in ids if not any(tag in i.lower() for tag in _NON_CHAT)]
+        elif cfg.provider == "gemini" and key:
+            resp = requests.get(cfg.resolved_base_url() + "/models", headers={"x-goog-api-key": key},
+                                params={"pageSize": 200}, timeout=15)
+            resp.raise_for_status()
+            ids = [m["name"].removeprefix("models/") for m in resp.json().get("models", [])
+                   if "generateContent" in m.get("supportedGenerationMethods", [])
+                   and m["name"].removeprefix("models/").startswith("gemini")]
+        elif cfg.provider == "ollama":
+            resp = requests.get(cfg.resolved_base_url() + "/api/tags", timeout=5)
+            resp.raise_for_status()
+            ids = [m["name"] for m in resp.json().get("models", [])]
+        else:
+            return []
+    except (requests.RequestException, KeyError, ValueError, TypeError):
+        return []
+    return _rank(ids, info.models)
+
+
+# --------------------------------------------------------------------------- #
+
+
+def generate(
+    description: str, settings: GenerationSettings, cfg: ProviderConfig, exclude: list[str] | None = None
+) -> tuple[LLMGeneration, list[str]]:
+    """Generate cases. ``exclude`` lists titles that already exist (used for top-up requests)."""
     if cfg.provider not in PROVIDERS:
         raise ProviderError(f"Unknown provider '{cfg.provider}'.")
     info = PROVIDERS[cfg.provider]
@@ -260,11 +314,11 @@ def generate(description: str, settings: GenerationSettings, cfg: ProviderConfig
     if cfg.provider == "demo":
         return generate_demo(description, settings), []
     if cfg.provider == "claude":
-        return _claude_generate(cfg, description, settings)
+        return _claude_generate(cfg, description, settings, exclude)
     chat_factory = {
         "gemini": _gemini_chat,
         "groq": _openai_chat,
         "openai_compatible": _openai_chat,
         "ollama": _ollama_chat,
     }[cfg.provider]
-    return _json_loop(chat_factory(cfg, settings), description, settings)
+    return _json_loop(chat_factory(cfg, settings), description, settings, exclude)

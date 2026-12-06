@@ -17,7 +17,7 @@ from edgecase_foundry.examples import EXAMPLES
 from edgecase_foundry.models import Category, GenerationReport, GenerationSettings
 from edgecase_foundry.pdf_report import build_pdf
 from edgecase_foundry.pipeline import run
-from edgecase_foundry.providers import PROVIDERS, ProviderConfig, ProviderError
+from edgecase_foundry.providers import PROVIDERS, ProviderConfig, ProviderError, list_models
 from edgecase_foundry.storage import Storage
 from edgecase_foundry.theme import RISK_COLORS, RISK_ICONS
 
@@ -34,6 +34,11 @@ STATUSES = ["New", "Reviewed", "Approved", "Rejected", "Executed - Pass", "Execu
 @st.cache_resource
 def get_storage() -> Storage:
     return Storage()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def available_models(provider: str, api_key: str, base_url: str) -> list[str]:
+    return list_models(ProviderConfig(provider=provider, api_key=api_key, base_url=base_url))
 
 
 def secret(name: str) -> str:
@@ -84,11 +89,7 @@ def sidebar() -> tuple[ProviderConfig, GenerationSettings]:
 
         model = ""
         if provider == "openai_compatible":
-            model = st.text_input("Model name", placeholder="e.g. meta-llama/llama-3.3-70b-instruct:free")
-        elif provider != "demo":
-            options = info.models + ["Custom…"]
-            choice = st.selectbox("Model", options)
-            model = st.text_input("Custom model name") if choice == "Custom…" else choice
+            model = st.text_input("Model name", placeholder="model id from your provider")
 
         api_key = ""
         if info.needs_key:
@@ -104,6 +105,12 @@ def sidebar() -> tuple[ProviderConfig, GenerationSettings]:
         base_url = ""
         if provider in ("ollama", "openai_compatible"):
             base_url = st.text_input("Base URL", value=info.default_base_url)
+
+        if provider not in ("demo", "openai_compatible"):
+            live = available_models(provider, api_key, base_url)
+            options = (live or info.models) + ["Custom…"]
+            choice = st.selectbox("Model", options, help="Fetched live from the provider when possible.")
+            model = st.text_input("Custom model name") if choice == "Custom…" else choice
 
         st.markdown("### 🎯 Generation")
         num_cases = st.slider("Number of test cases", 5, 20, 12)

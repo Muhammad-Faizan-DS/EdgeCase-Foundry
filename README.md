@@ -41,7 +41,7 @@ for your exact system, pick an AI provider in the sidebar.
 | Provider | Cost | Setup | Notes |
 |----------|------|-------|-------|
 | **Google Gemini** | Free tier | Key from https://aistudio.google.com/apikey → `GEMINI_API_KEY` | Recommended free option (`gemini-2.5-flash`) |
-| **Groq** | Free tier | Key from https://console.groq.com/keys → `GROQ_API_KEY` | Fast open models (Llama 3.3 70B, Qwen) |
+| **Groq** | Free tier | Key from https://console.groq.com/keys → `GROQ_API_KEY` | Fast open-weight models (default `openai/gpt-oss-120b`) |
 | **Ollama** | Free, local | Install [Ollama](https://ollama.com), `ollama pull llama3.1:8b` | Data never leaves your machine; schema-constrained JSON |
 | **Anthropic Claude** | Paid API | `ANTHROPIC_API_KEY` | Native schema-enforced structured output; default `claude-opus-5-5` |
 | **OpenAI-compatible** | Varies | Base URL + model + key | OpenRouter, LM Studio, vLLM, … |
@@ -55,6 +55,10 @@ GEMINI_API_KEY = "..."
 ```
 
 Set `EDGECASE_PROVIDER=gemini` (or another provider key) to change the default provider.
+
+The model dropdown is fetched live from Gemini, Groq and Ollama, because providers retire models
+regularly. If the list can't be fetched, the app falls back to a built-in default. **Custom…**
+lets you type any model ID.
 
 **Privacy:** cloud providers receive the system description you type. Use Ollama when the
 description is confidential.
@@ -71,7 +75,9 @@ description ─► prompt builder ─► LLM provider ─► JSON extraction / r
    scales, the category list, and the requested number of cases.
 2. **Generation** (`providers.py`): Claude uses SDK structured outputs. Gemini, Groq and
    OpenAI-compatible providers use JSON mode. Ollama uses a JSON-schema `format`. If the first
-   reply is malformed, the model gets one *repair* turn that includes the parse error.
+   reply is malformed, the model gets one *repair* turn that includes the parse error. If a model
+   returns at least two cases fewer than requested, the app sends one follow-up request for the
+   missing ones and lists the existing titles so they aren't repeated.
 3. **Validation** (`validation.py`): JSON is extracted even from fenced or chatty replies. Each
    case is validated on its own, so one bad case is dropped and the rest are kept. Categories are
    mapped onto the 12 fixed ones, scores are clamped to 1–5, near-duplicates are removed

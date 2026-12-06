@@ -48,7 +48,7 @@ def test_json_provider_repairs_bad_first_reply(description, settings, monkeypatc
         return {"choices": [{"message": {"content": next(replies)}}]}
 
     monkeypatch.setattr(providers, "_post", fake_post)
-    report = run(description, settings, ProviderConfig(provider="groq", api_key="test"))
+    report = run(description, GenerationSettings(num_cases=1), ProviderConfig(provider="groq", api_key="test"))
     assert len(report.test_cases) == 1
     assert len(seen) == 2 and seen[1]["messages"][-1]["role"] == "user"
     assert any("retry" in w for w in report.warnings)
@@ -90,3 +90,76 @@ def test_pdf_handles_unicode_and_markup(description, settings):
     report = run(description, settings, ProviderConfig())
     report.test_cases[0].title = "Zoë <script> & محمد"
     assert build_pdf(report)[:4] == b"%PDF"
+
+
+def test_short_reply_triggers_one_top_up(description, monkeypatch):
+    first = [
+        llm_case(title="Case 0", scenario="Wi-Fi drops right after the reader accepts a tap"),
+        llm_case(title="Reader clock drift", scenario="Device time runs ten minutes fast all semester"),
+        llm_case(title="Cloned RFID card", scenario="Same card ID appears in two buildings at once"),
+        llm_case(title="Tap at cutoff", scenario="Student taps exactly when the late window closes"),
+    ]
+    second = [llm_case(title="Extra A", scenario="Teacher edits a locked record after month end"),
+              llm_case(title="Extra B", scenario="Email server rejects warning messages for students")]
+    replies = iter([json.dumps(llm_payload(first)), json.dumps(llm_payload(second))])
+    prompts_seen = []
+
+    def fake_post(url, *, headers, payload):
+        prompts_seen.append(payload["messages"][-1]["content"])
+        return {"choices": [{"message": {"content": next(replies)}}]}
+
+    monkeypatch.setattr(providers, "_post", fake_post)
+    report = run(description, GenerationSettings(num_cases=6), ProviderConfig(provider="groq", api_key="k"))
+    assert len(report.test_cases) == 6
+    assert "Generate exactly 2" in prompts_seen[1] and "Case 0" in prompts_seen[1]
+    assert any("requested 2 more" in w for w in report.warnings)
+
+
+def test_top_up_failure_keeps_first_result(description, monkeypatch):
+    calls = {"n": 0}
+
+    def fake_post(url, *, headers, payload):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise ProviderError("rate limited")
+        return {"choices": [{"message": {"content": json.dumps(llm_payload([llm_case()]))}}]}
+
+    monkeypatch.setattr(providers, "_post", fake_post)
+    report = run(description, GenerationSettings(num_cases=5), ProviderConfig(provider="groq", api_key="k"))
+    assert len(report.test_cases) == 1
+    assert any("follow-up request failed" in w for w in report.warnings)
+
+
+class _Resp:
+    def __init__(self, data, status=200, text=""):
+        self._data, self.status_code, self.text = data, status, text
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise providers.requests.HTTPError(str(self.status_code))
+
+
+def test_list_models_filters_and_ranks(monkeypatch):
+    data = {"data": [{"id": "whisper-large-v3"}, {"id": "zeta-model"}, {"id": "openai/gpt-oss-120b"},
+                     {"id": "meta-llama/llama-guard-4-12b"}, {"id": "old-model", "active": False}]}
+    monkeypatch.setattr(providers.requests, "get", lambda *a, **k: _Resp(data))
+    assert providers.list_models(ProviderConfig(provider="groq", api_key="k")) == ["openai/gpt-oss-120b", "zeta-model"]
+
+
+def test_list_models_fails_soft(monkeypatch):
+    def boom(*a, **k):
+        raise providers.requests.ConnectionError("down")
+
+    monkeypatch.setattr(providers.requests, "get", boom)
+    assert providers.list_models(ProviderConfig(provider="groq", api_key="k")) == []
+    assert providers.list_models(ProviderConfig(provider="demo")) == []
+
+
+def test_retired_model_message(monkeypatch):
+    body = '{"error":{"message":"The model x does not exist","code":"model_not_found"}}'
+    monkeypatch.setattr(providers.requests, "post", lambda *a, **k: _Resp({}, 404, body))
+    with pytest.raises(ProviderError, match="retired"):
+        providers._post("https://api.groq.com/x", headers={}, payload={})
