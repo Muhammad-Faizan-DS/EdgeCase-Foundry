@@ -78,3 +78,25 @@ class Storage:
     def delete(self, run_id: int) -> None:
         with self._conn() as con:
             con.execute("DELETE FROM runs WHERE id=?", (run_id,))
+
+    def trend(self, limit: int = 12) -> list[dict]:
+        """Per-run risk counts (oldest first) for the history charts."""
+        with self._conn() as con:
+            rows = con.execute(
+                "SELECT id, created_at, system_name, report_json FROM runs ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out = []
+        for r in reversed(rows):
+            try:
+                report = GenerationReport.model_validate_json(r["report_json"])
+            except Exception:
+                continue
+            counts = {lv: 0 for lv in ("Critical", "High", "Medium", "Low")}
+            for c in report.test_cases:
+                counts[c.risk_level.value] += 1
+            reviewed = sum(c.status != "New" for c in report.test_cases)
+            out.append({"id": r["id"], "created_at": r["created_at"], "system_name": r["system_name"],
+                        "total": len(report.test_cases), "reviewed": reviewed,
+                        "avg_score": round(sum(c.risk_score for c in report.test_cases) / max(1, len(report.test_cases)), 1),
+                        **counts})
+        return out

@@ -9,6 +9,21 @@ an expected result and a suggested fix. You can review, filter, prioritise and e
 > Generated cases are a **planning aid**. Review them before use. Checking how the software
 > actually behaves still requires running it in a test environment.
 
+
+## What's new in v1.1
+
+- **Light / dark theme toggle** (top right; remembered in the URL as `?theme=dark`).
+- **Three pages**: Workspace, History & trends, Risk guide.
+- **Dashboard**: risk index gauge, risk-mix donut, risk matrix, likelihood × impact bubble chart,
+  categories-by-risk bars, review-progress bar, category coverage radar and a category → risk sunburst.
+- **Key insights**: what to test first, share of High/Critical cases, hotspot category, coverage gaps, review progress.
+- **Close coverage gaps**: generate extra cases for chosen categories without losing existing cases or review notes.
+- **Bulk actions**: set status or include/exclude for every filtered case at once.
+- **More exports**: Gherkin `.feature` files and Markdown, plus a per-case Gherkin view and an export preview.
+- Subtle animations (staggered card entrances, animated meters, hover lift) that switch off with *reduce motion*.
+
+Screenshots are in `docs/screenshots/`.
+
 ## Features
 
 | # | Feature | Where |

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .models import GenerationReport, GenerationSettings
 from .providers import ProviderConfig, ProviderError, generate
-from .validation import finalize
+from .validation import finalize, is_duplicate
 
 MIN_DESCRIPTION_CHARS = 30
 MAX_DESCRIPTION_CHARS = 8000
@@ -46,3 +46,31 @@ def run(description: str, settings: GenerationSettings, cfg: ProviderConfig) -> 
     return GenerationReport(
         description=text, analysis=gen.analysis, test_cases=cases, settings=settings, warnings=warnings + more
     )
+
+
+def extend_report(
+    report: GenerationReport, categories: list, num_cases: int, cfg: ProviderConfig
+) -> tuple[GenerationReport, int]:
+    """Generate extra cases (e.g. for uncovered categories) and append them to an existing report.
+
+    Existing cases keep their IDs, status and notes; new cases get the next free IDs.
+    Returns the updated report and how many cases were added.
+    """
+    settings = report.settings.model_copy(update={"categories": list(categories), "num_cases": num_cases})
+    existing = report.test_cases
+    # The offline generator is deterministic, so ask for more and rely on de-duplication.
+    ask = settings if cfg.provider != "demo" else settings.model_copy(update={"num_cases": num_cases + len(existing)})
+    gen, warnings = generate(report.description, ask, cfg, exclude=[c.title for c in existing])
+    fresh = [c for c in gen.test_cases if not any(is_duplicate(c, e) for e in existing)]
+    if categories:
+        allowed = set(categories)
+        fresh = [c for c in fresh if c.category in allowed]
+    new_cases, _ = finalize(gen.model_copy(update={"test_cases": fresh}), num_cases)
+    start = max((int(c.id.split("-")[-1]) for c in existing if c.id.split("-")[-1].isdigit()), default=0)
+    for i, tc in enumerate(new_cases, start=start + 1):
+        tc.id = f"TC-{i:03d}"
+    added = len(new_cases)
+    note = [f"Added {added} case(s) for: {', '.join(getattr(c, 'value', str(c)) for c in categories)}."] if added else []
+    updated = report.model_copy(update={"test_cases": [*existing, *new_cases],
+                                        "warnings": [*report.warnings, *warnings, *note]})
+    return updated, added
