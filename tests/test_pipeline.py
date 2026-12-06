@@ -179,3 +179,26 @@ def test_groq_json_validate_failed_goes_to_repair(description, monkeypatch):
     report = run(description, GenerationSettings(num_cases=1), ProviderConfig(provider="groq", api_key="k"))
     assert len(report.test_cases) == 1
     assert sent[1]["messages"][-2] == {"role": "assistant", "content": '{"analysis": {"system_name": "x"'}
+
+
+def test_gpt_oss_on_groq_gets_room_to_answer(description, monkeypatch):
+    seen = []
+
+    def fake_post(url, *, headers, payload):
+        seen.append(payload)
+        return {"choices": [{"message": {"content": json.dumps(llm_payload([llm_case()]))}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(providers, "_post", fake_post)
+    one = GenerationSettings(num_cases=1)
+    run(description, one, ProviderConfig(provider="groq", api_key="k", model="openai/gpt-oss-120b"))
+    assert seen[-1]["reasoning_effort"] == "low" and seen[-1]["max_completion_tokens"] == 32768
+    run(description, one, ProviderConfig(provider="groq", api_key="k", model="some-other-model"))
+    assert "reasoning_effort" not in seen[-1]
+
+
+def test_groq_out_of_tokens_is_clear(description, monkeypatch):
+    body = {"error": {"code": "json_validate_failed",
+                      "failed_generation": "max completion tokens reached before generating a valid document"}}
+    monkeypatch.setattr(providers.requests, "post", lambda *a, **k: _Resp(body, 400, json.dumps(body)))
+    with pytest.raises(ProviderError, match="fewer test cases"):
+        run(description, GenerationSettings(num_cases=12), ProviderConfig(provider="groq", api_key="k"))

@@ -27,6 +27,7 @@ from .models import GenerationSettings, LLMGeneration
 from .validation import OutputParseError, parse_generation
 
 TIMEOUT = 180
+_OUT_OF_SPACE = "The model ran out of output space before finishing. Request fewer test cases and try again."
 
 
 class ProviderError(RuntimeError):
@@ -161,10 +162,26 @@ def _post(url: str, *, headers: dict, payload: dict) -> dict:
         except ValueError:
             err = {}
         if err.get("code") == "json_validate_failed":
-            raise InvalidJSONOutput(str(err.get("failed_generation") or ""))
+            failed = str(err.get("failed_generation") or "")
+            if "max completion tokens" in failed.lower():
+                raise ProviderError(_OUT_OF_SPACE)
+            raise InvalidJSONOutput(failed)
     if resp.status_code >= 400:
         raise ProviderError(f"Provider returned HTTP {resp.status_code}: {resp.text[:300]}")
     return resp.json()
+
+
+def _reasoning_model_options(cfg: ProviderConfig) -> dict:
+    """Extra request fields for gpt-oss reasoning models on Groq.
+
+    These models spend output tokens on reasoning before writing the answer. With Groq's default
+    output cap, a 12-20 case JSON document can be cut off ("max completion tokens reached").
+    Low reasoning effort plus a larger cap leaves room for the whole document. Other models may
+    reject these fields, so they are only sent to gpt-oss on Groq.
+    """
+    if cfg.provider == "groq" and "gpt-oss" in cfg.resolved_model():
+        return {"reasoning_effort": "low", "max_completion_tokens": 32768}
+    return {}
 
 
 def _openai_chat(cfg: ProviderConfig, settings: GenerationSettings) -> ChatFn:
@@ -177,17 +194,28 @@ def _openai_chat(cfg: ProviderConfig, settings: GenerationSettings) -> ChatFn:
             "messages": [{"role": "system", "content": prompts.system_prompt()}, *messages],
             "temperature": settings.temperature,
             "response_format": {"type": "json_object"},
+            **_reasoning_model_options(cfg),
         }
         try:
             data = _post(url, headers=headers, payload=payload)
         except InvalidJSONOutput as exc:
             return exc.failed_generation  # parsed (or repaired) by _json_loop like any bad reply
         try:
-            return data["choices"][0]["message"]["content"] or ""
+            content = data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError) as exc:
             raise ProviderError(f"Unexpected response shape: {str(data)[:300]}") from exc
+        if _finish_reason(data) == "length":
+            raise ProviderError(_OUT_OF_SPACE)
+        return content
 
     return chat
+
+
+def _finish_reason(data: dict) -> str:
+    try:
+        return data["choices"][0].get("finish_reason") or ""
+    except (KeyError, IndexError, AttributeError):
+        return ""
 
 
 def _gemini_chat(cfg: ProviderConfig, settings: GenerationSettings) -> ChatFn:
