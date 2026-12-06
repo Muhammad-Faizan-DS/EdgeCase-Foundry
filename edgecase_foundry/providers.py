@@ -33,6 +33,14 @@ class ProviderError(RuntimeError):
     """A user-facing error raised by a provider (bad key, network, refusal ...)."""
 
 
+class InvalidJSONOutput(ProviderError):
+    """The provider rejected the model's own output as invalid JSON; carries that output for repair."""
+
+    def __init__(self, failed_generation: str):
+        super().__init__("The model produced invalid JSON.")
+        self.failed_generation = failed_generation
+
+
 @dataclass(frozen=True)
 class ProviderInfo:
     key: str
@@ -145,6 +153,15 @@ def _post(url: str, *, headers: dict, payload: dict) -> dict:
         )
     if resp.status_code == 429:
         raise ProviderError("Rate limit / free-tier quota reached (HTTP 429). Wait a minute and retry.")
+    if resp.status_code == 400:
+        # Groq's JSON mode rejects output that isn't valid JSON (code json_validate_failed) and
+        # returns it as failed_generation. Hand it to the repair loop instead of giving up.
+        try:
+            err = resp.json().get("error", {})
+        except ValueError:
+            err = {}
+        if err.get("code") == "json_validate_failed":
+            raise InvalidJSONOutput(str(err.get("failed_generation") or ""))
     if resp.status_code >= 400:
         raise ProviderError(f"Provider returned HTTP {resp.status_code}: {resp.text[:300]}")
     return resp.json()
@@ -161,7 +178,10 @@ def _openai_chat(cfg: ProviderConfig, settings: GenerationSettings) -> ChatFn:
             "temperature": settings.temperature,
             "response_format": {"type": "json_object"},
         }
-        data = _post(url, headers=headers, payload=payload)
+        try:
+            data = _post(url, headers=headers, payload=payload)
+        except InvalidJSONOutput as exc:
+            return exc.failed_generation  # parsed (or repaired) by _json_loop like any bad reply
         try:
             return data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError) as exc:

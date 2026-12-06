@@ -163,3 +163,19 @@ def test_retired_model_message(monkeypatch):
     monkeypatch.setattr(providers.requests, "post", lambda *a, **k: _Resp({}, 404, body))
     with pytest.raises(ProviderError, match="retired"):
         providers._post("https://api.groq.com/x", headers={}, payload={})
+
+
+def test_groq_json_validate_failed_goes_to_repair(description, monkeypatch):
+    bad = {"error": {"code": "json_validate_failed", "failed_generation": '{"analysis": {"system_name": "x"'}}
+    good = json.dumps(llm_payload([llm_case()]))
+    responses = iter([_Resp(bad, 400, json.dumps(bad)), _Resp({"choices": [{"message": {"content": good}}]})])
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        return next(responses)
+
+    monkeypatch.setattr(providers.requests, "post", fake_post)
+    report = run(description, GenerationSettings(num_cases=1), ProviderConfig(provider="groq", api_key="k"))
+    assert len(report.test_cases) == 1
+    assert sent[1]["messages"][-2] == {"role": "assistant", "content": '{"analysis": {"system_name": "x"'}
