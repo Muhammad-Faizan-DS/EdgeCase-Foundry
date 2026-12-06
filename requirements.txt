@@ -1,0 +1,7 @@
+streamlit>=1.40
+pydantic>=2.7
+pandas>=2.2
+plotly>=5.24
+reportlab>=4.2
+requests>=2.32
+anthropic>=2.17   # only needed for the Claude provider

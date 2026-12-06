@@ -1,0 +1,72 @@
+"""Prompt templates for the edge-case generator."""
+
+from __future__ import annotations
+
+import json
+
+from .models import Category, GenerationSettings, LLMGeneration
+from .risk import IMPACT_SCALE, LIKELIHOOD_SCALE
+
+SYSTEM_PROMPT = """You are a senior software QA engineer who specialises in finding edge cases: \
+the unusual, boundary and failure conditions that ordinary happy-path testing misses.
+
+Given a plain-English description of a software system you will:
+1. Analyse it - name the system, summarise it, and list its main functions, actors, \
+implicit assumptions and likely failure points.
+2. Produce structured test cases for realistic edge cases specific to THIS system. \
+Avoid generic filler ("test with empty input") unless you make it concrete for this system \
+(which field, which value, what should happen).
+
+Each test case must be independently executable by a manual tester: concrete preconditions, \
+numbered-quality steps (without the numbers), the exact input/condition, an observable expected \
+result describing CORRECT behaviour, and a suggested design/code improvement that would prevent \
+the failure. Do not invent features the description does not imply; if you must assume \
+something, say so in the preconditions.
+
+Rate every case with two integers:
+LIKELIHOOD (how often this occurs in real use):
+{likelihood}
+IMPACT (harm if the system mishandles it):
+{impact}
+Be calibrated: most cases are NOT 5/5. Use the full range."""
+
+
+def system_prompt() -> str:
+    fmt = lambda scale: "\n".join(f"  {k} = {v}" for k, v in scale.items())  # noqa: E731
+    return SYSTEM_PROMPT.format(likelihood=fmt(LIKELIHOOD_SCALE), impact=fmt(IMPACT_SCALE))
+
+
+def user_prompt(description: str, settings: GenerationSettings) -> str:
+    cats = settings.categories or list(Category)
+    lines = [
+        "<system_description>",
+        description.strip(),
+        "</system_description>",
+        "",
+        f"Generate {settings.num_cases} distinct edge-case test cases.",
+        "Spread them across these categories (use the exact names; skip a category only if it "
+        "genuinely does not apply): " + ", ".join(c.value for c in cats) + ".",
+        "Prioritise cases that are most likely to expose real defects. No two cases may test the same thing.",
+    ]
+    if settings.domain_hint.strip():
+        lines.append(f"Additional context from the user: {settings.domain_hint.strip()}")
+    return "\n".join(lines)
+
+
+def json_instructions() -> str:
+    """Appended for providers without native structured output."""
+    schema = LLMGeneration.model_json_schema()
+    return (
+        "\n\nRespond with ONLY a single JSON object (no markdown, no commentary) that matches this "
+        "JSON Schema. `category` must be one of: "
+        + ", ".join(f'"{c.value}"' for c in Category)
+        + ". `likelihood` and `impact` are integers 1-5.\n"
+        + json.dumps(schema, separators=(",", ":"))
+    )
+
+
+def repair_prompt(error: str) -> str:
+    return (
+        f"Your previous reply could not be used: {error}\n"
+        "Reply again with ONLY the corrected JSON object matching the schema."
+    )
